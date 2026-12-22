@@ -309,8 +309,19 @@ int main(int argc, char** argv){
 #endif
 		return 1;
 	}
+	//start the display before the input and resize threads: both can call rebuild_display, which needs every widget thread to already exist
+	if(start_display() != 0){
+		free(widget_threads);
+#ifdef USE_NOTCURSES
+		notcurses_stop(nc);
+#else
+		endwin();
+#endif
+		return 1;
+	}
 	//create pthread for input
 	if(pthread_create(&input_thread, NULL, input_function, NULL) != 0){
+		end_display();
 		free(widget_threads);
 #ifdef USE_NOTCURSES
 		notcurses_stop(nc);
@@ -325,27 +336,12 @@ int main(int argc, char** argv){
 	if(pthread_create(&resize_thread, NULL, resize_function, NULL) != 0){
 		pthread_cancel(input_thread);
 		pthread_join(input_thread, NULL);
+		end_display();
 		free(widget_threads);
 		endwin();
 		return 1;
 	}
 #endif
-
-	if(start_display() != 0){
-		pthread_cancel(input_thread);
-		pthread_join(input_thread, NULL);
-#ifndef USE_NOTCURSES
-		pthread_cancel(resize_thread);
-		pthread_join(resize_thread, NULL);
-#endif
-		free(widget_threads);
-#ifdef USE_NOTCURSES
-		notcurses_stop(nc);
-#else
-		endwin();
-#endif
-		return 1;
-	}
 
 	pthread_join(input_thread, NULL);	//wait for input thread to return
 #ifndef USE_NOTCURSES
