@@ -94,7 +94,6 @@ void* dynamic_text_external_command(void* input){
 	return NULL;
 }
 
-#include <pty.h>
 #include <vterm.h>
 #include <unistd.h>
 #include <sys/wait.h>
@@ -283,7 +282,7 @@ static inline void draw_external_command(struct widget* widget, int h, int w, co
 	ws.ws_col = w;
 	ws.ws_xpixel = 0;
 	ws.ws_ypixel = 0;
-	pid_t pid = forkpty(&master, NULL, NULL, &ws);
+	pid_t pid = forkpty_cloexec(&master, &ws);
 	if (pid == -1) {
 		return;
 	}
@@ -374,7 +373,7 @@ static void run_live_external_command(struct widget* widget, int h, int w, const
 	ws.ws_col = w;
 	ws.ws_xpixel = 0;
 	ws.ws_ypixel = 0;
-	pid_t pid = forkpty(&master, NULL, NULL, &ws);
+	pid_t pid = forkpty_cloexec(&master, &ws);
 	if (pid == -1) return;
 	if (pid == 0) {
 		reset_child_sigmask(); //don't leak our blocked SIGWINCH into the spawned command

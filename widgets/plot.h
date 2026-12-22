@@ -5,7 +5,6 @@
 #include <sys/wait.h>
 #include <sys/stat.h>
 #include <time.h>
-#include <pty.h>
 
 //configuration for every plot widget. supplied via widget->data instead of a string
 struct plot_data{
@@ -243,7 +242,7 @@ static inline double plot_fraction(struct plot_data* data){
 static FILE* plot_spawn(const char* source, pid_t* pid_out){
 	int master;
 	struct winsize ws = { .ws_row = 24, .ws_col = 80 };
-	pid_t pid = forkpty(&master, NULL, NULL, &ws);
+	pid_t pid = forkpty_cloexec(&master, &ws);
 	if(pid<0) return NULL;
 	if(pid==0){ //child
 		reset_child_sigmask(); //don't leak our blocked SIGWINCH into the spawned command

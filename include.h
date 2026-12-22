@@ -22,10 +22,13 @@ static int pixel_support = 0; //>0 once startup confirms the terminal can blit p
 #define BOX_LLCORNER "└"
 #else
 #include <ncurses.h>
-#include <sys/ioctl.h>
 #endif
 
 #include <unistd.h>
+#include <fcntl.h>
+#include <pty.h>
+#include <utmp.h> //login_tty
+#include <sys/ioctl.h>
 
 #ifdef USE_NOTCURSES
 typedef struct ncplane* window_handle_t;
@@ -221,6 +224,27 @@ static inline void reset_child_sigmask(void){
 	sigset_t empty;
 	sigemptyset(&empty);
 	sigprocmask(SIG_SETMASK, &empty, NULL);
+}
+
+//forkpty, but with both pty ends close-on-exec. forkpty leaves them inheritable, so a command spawned by another widget at the same moment can hold this pty open and its reader never sees EOF
+//returns like fork: 0 in the child (with the pty as its controlling terminal and stdio), the child's pid in the parent (with *master_out set), or -1 on failure
+static pid_t forkpty_cloexec(int* master_out, const struct winsize* ws){
+	int master = posix_openpt(O_RDWR|O_NOCTTY|O_CLOEXEC);
+	if(master<0) return -1;
+	char name[64];
+	int slave = -1;
+	if(grantpt(master)==0 && unlockpt(master)==0 && ptsname_r(master, name, sizeof(name))==0) slave = open(name, O_RDWR|O_NOCTTY|O_CLOEXEC);
+	if(slave<0){ close(master); return -1; }
+	ioctl(slave, TIOCSWINSZ, ws);
+	pid_t pid = fork();
+	if(pid==0){ //child
+		if(login_tty(slave)!=0) _exit(1); //dup2s the slave onto stdio, which clears close-on-exec on the copies
+		return 0;
+	}
+	close(slave);
+	if(pid<0){ close(master); return -1; }
+	*master_out = master;
+	return pid;
 }
 
 #include "big_font.h" //BIG_FONT_H, BIG_FONT_W and the glyph table
