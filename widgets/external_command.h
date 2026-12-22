@@ -457,44 +457,48 @@ void* dynamic_live_external_command(void* input){
 
 //resources for the image-from-command path
 struct image_external_command_resources{
-	FILE* fp;
+	pid_t pid; //-1 once reaped
+	int fd; //read end of the command's stdout
 	int memfd;
 	struct ncvisual* visual;
 };
 static void image_ec_cleanup(void* arg){
 	struct image_external_command_resources* r = arg;
-	if(r->fp) pclose(r->fp);
+	if(r->pid > 0){ //still running: kill it, waiting for it to finish would block quitting and refreshing
+		kill_command(r->pid);
+		waitpid(r->pid, NULL, 0);
+	}
+	close(r->fd);
 	if(r->visual) ncvisual_destroy(r->visual);
 	if(r->memfd >= 0) close(r->memfd);
 }
 
 //run cmd, capture the encoded image it writes to stdout into an anonymous in-memory fd using memfd, then decode and blit via notcurses
 static inline void draw_image_external_command(struct widget* widget, const char* cmd){
-	struct image_external_command_resources res = { NULL, -1, NULL };
-	res.fp = popen(cmd, "r");
-	if(res.fp == NULL) return; //popen failed
-	res.memfd = memfd_create("show_image_external_command", 0);
-	if(res.memfd < 0){ pclose(res.fp); return; }
-	pthread_cleanup_push(image_ec_cleanup, &res); //release fp/memfd/visual on cancel or at the pop below
+	struct image_external_command_resources res = { -1, -1, -1, NULL };
+	res.pid = spawn_command(cmd, &res.fd);
+	if(res.pid < 0) return; //spawn failed
+	pthread_cleanup_push(image_ec_cleanup, &res); //release child/fd/memfd/visual on cancel or at the pop below
+	res.memfd = memfd_create("show_image_external_command", MFD_CLOEXEC);
 	//copy the command's stdout into the memfd
 	char buf[4096];
-	size_t n;
-	int copy_ok = 1;
-	while((n = fread(buf, 1, sizeof(buf), res.fp)) > 0){
+	int copy_ok = res.memfd >= 0;
+	while(copy_ok){
+		ssize_t n = read(res.fd, buf, sizeof(buf));
+		if(n < 0){ if(errno == EINTR) continue; copy_ok = 0; break; }
+		if(n == 0) break; //EOF
 		char* p = buf;
-		size_t remaining = n;
+		size_t remaining = (size_t)n;
 		while(remaining > 0){
 			ssize_t written = write(res.memfd, p, remaining);
 			if(written < 0){ if(errno == EINTR) continue; copy_ok = 0; break; }
 			remaining -= (size_t)written;
 			p += written;
 		}
-		if(!copy_ok) break;
 	}
-	if(ferror(res.fp)) copy_ok = 0;
-	pclose(res.fp);
-	res.fp = NULL; //pclose done, keep image_ec_cleanup from double-closing
 	if(copy_ok){
+		while(waitpid(res.pid, NULL, 0) < 0 && errno == EINTR);
+		res.pid = -1; //reaped, keep image_ec_cleanup from killing it
 		char path[64];
 		snprintf(path, sizeof(path), "/proc/self/fd/%d", res.memfd); //notcurses decodes straight from the in-memory fd
 		res.visual = ncvisual_from_file(path);
@@ -514,7 +518,7 @@ static inline void draw_image_external_command(struct widget* widget, const char
 			stage_refresh(widget);
 		}
 	}
-	pthread_cleanup_pop(1); //destroys visual, closes memfd (fp already closed)
+	pthread_cleanup_pop(1); //destroys visual, closes fd and memfd, kills the child if the copy failed
 }
 
 //like external_command, but the command writes an encoded image to stdout instead of text; it is captured in memory and blitted as an image. reruns every time seconds

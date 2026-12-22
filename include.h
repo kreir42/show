@@ -247,6 +247,33 @@ static pid_t forkpty_cloexec(int* master_out, const struct winsize* ws){
 	return pid;
 }
 
+//like popen(cmd, "r"), but hands back the raw read end and the child's pid, so a cancelled reader can kill the command instead of having to wait for it like pclose does
+//the child leads its own session, so kill_command reaches everything the shell spawned. returns the pid (with *fd_out set), or -1 on failure
+static inline pid_t spawn_command(const char* cmd, int* fd_out){
+	int fds[2];
+	if(pipe2(fds, O_CLOEXEC)!=0) return -1;
+	int cancelstate;
+	pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cancelstate); //close is a cancellation point, and the caller can't clean up a child it doesn't know about yet
+	pid_t pid = fork();
+	if(pid==0){ //child
+		setsid();
+		reset_child_sigmask(); //don't leak our blocked SIGWINCH into the spawned command
+		if(dup2(fds[1], STDOUT_FILENO)<0) _exit(1); //clears close-on-exec on the copy
+		execl("/bin/sh", "sh", "-c", cmd, NULL);
+		_exit(127);
+	}
+	close(fds[1]);
+	if(pid<0) close(fds[0]);
+	else *fd_out = fds[0];
+	pthread_setcancelstate(cancelstate, NULL);
+	return pid;
+}
+//kill a not yet reaped spawn_command child and everything in its process group. the caller still has to waitpid it
+static inline void kill_command(pid_t pid){
+	kill(pid, SIGKILL); //first the child alone, in case it hasn't reached setsid yet and the group doesn't exist
+	kill(-pid, SIGKILL);
+}
+
 #include "big_font.h" //BIG_FONT_H, BIG_FONT_W and the glyph table
 
 //return wether the pixel at native coordinate (ny,nx) of the rendered string is set. glyphs are BIG_FONT_W wide with a 1-pixel gap between them. unknown characters render blank
