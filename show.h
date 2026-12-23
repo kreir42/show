@@ -230,6 +230,12 @@ static void* input_function(void* _){
 #endif
 			case ' ':
 				rebuild_display();
+				break;
+#ifndef USE_NOTCURSES
+			case ERR: //wgetch fails immediately if stdin is closed: wait before retrying so the loop doesn't spin
+				usleep(REFRESH_MICROSECONDS);
+				break;
+#endif
 		}
 	}
 }
